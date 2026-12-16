@@ -21,9 +21,19 @@ const REQUEST_SPACING_MS = Number(process.env.WEBSUB_REQUEST_SPACING_MS || 2_000
 // start trying to renew it.
 const SWEEP_INTERVAL_MS = Number(process.env.WEBSUB_SWEEP_INTERVAL_MS || 5 * 60 * 1000);
 const RENEW_MARGIN_MS = Number(process.env.WEBSUB_RENEW_MARGIN_MS || 24 * 60 * 60 * 1000);
-// Fallback when the hub never told us a lease length.
+// Fallback when the hub never told us a lease length, and bounds so a bogus
+// hub.lease_seconds can neither throw RangeError nor pin a lease forever.
 const ASSUMED_LEASE_MS = Number(process.env.WEBSUB_ASSUMED_LEASE_MS || 5 * 24 * 60 * 60 * 1000);
+const MIN_LEASE_SECONDS = 60;
+const MAX_LEASE_SECONDS = 30 * 24 * 60 * 60;
+const PENDING_INTENT_TTL_MS = Number(process.env.WEBSUB_PENDING_INTENT_TTL_MS || 30 * 60 * 1000);
 const HUB_TIMEOUT_MS = Number(process.env.WEBSUB_HUB_TIMEOUT_MS || 45_000);
+
+const YOUTUBE_CHANNEL_ID_RE = /^UC[\w-]{20,}$/;
+const YOUTUBE_FEED_HOSTS = new Set(['www.youtube.com', 'youtube.com']);
+const YOUTUBE_FEED_PATHS = new Set(['/xml/feeds/videos.xml', '/feeds/videos.xml']);
+
+const pendingIntents = new Map<string, number>();
 // A channel that simply has not uploaded cannot prove its subscription works,
 // and re-requesting it on a timer achieved nothing but load: 663 handshakes in
 // 54 hours. Renewal is now driven by the lease, and by evidence of an actually
@@ -39,6 +49,104 @@ export function getLastSweepAt(): string | null {
 
 export function buildTopicUrl(channelId: string): string {
   return `https://www.youtube.com/xml/feeds/videos.xml?channel_id=${channelId}`;
+}
+
+/**
+ * Validates that a hub.topic URL points at a canonical YouTube channel feed and
+ * returns its UC channel id, or null if the URL is malformed or foreign.
+ */
+export function parseTopicChannelId(topic: string): string | null {
+  if (!topic) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(topic);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    !YOUTUBE_FEED_HOSTS.has(parsed.hostname.toLowerCase()) ||
+    !YOUTUBE_FEED_PATHS.has(parsed.pathname)
+  ) {
+    return null;
+  }
+  const channelId = parsed.searchParams.get('channel_id') || '';
+  return YOUTUBE_CHANNEL_ID_RE.test(channelId) ? channelId : null;
+}
+
+function prunePendingIntents(now = Date.now()): void {
+  for (const [key, expiresAt] of pendingIntents.entries()) {
+    if (expiresAt <= now) {
+      pendingIntents.delete(key);
+    }
+  }
+}
+
+export function recordPendingIntent(
+  mode: 'subscribe' | 'unsubscribe',
+  channelId: string,
+  now = Date.now()
+): void {
+  prunePendingIntents(now);
+  pendingIntents.set(`${mode}:${channelId}`, now + PENDING_INTENT_TTL_MS);
+}
+
+export function consumePendingIntent(
+  mode: 'subscribe' | 'unsubscribe',
+  channelId: string,
+  now = Date.now()
+): boolean {
+  prunePendingIntents(now);
+  const key = `${mode}:${channelId}`;
+  const expiresAt = pendingIntents.get(key);
+  if (expiresAt === undefined || expiresAt <= now) {
+    pendingIntents.delete(key);
+    return false;
+  }
+  pendingIntents.delete(key);
+  return true;
+}
+
+export function clearPendingIntents(): void {
+  pendingIntents.clear();
+}
+
+function isMonitoredChannel(channelId: string): boolean {
+  return Boolean(
+    getDatabase()
+      .prepare('SELECT 1 FROM youtube_sources WHERE channel_id = ? LIMIT 1')
+      .get(channelId)
+  );
+}
+
+/**
+ * Checks whether herald actually wants the hub to confirm this handshake:
+ * - subscribe: only for channels currently monitored in youtube_sources
+ * - unsubscribe: only when herald recently requested an unsubscribe
+ */
+export function isVerificationAllowed(
+  mode: 'subscribe' | 'unsubscribe',
+  channelId: string,
+  checkMonitored: (id: string) => boolean = isMonitoredChannel
+): boolean {
+  if (mode === 'unsubscribe') {
+    return consumePendingIntent('unsubscribe', channelId);
+  }
+  const monitored = checkMonitored(channelId);
+  if (monitored) {
+    consumePendingIntent('subscribe', channelId);
+  }
+  return monitored;
+}
+
+export function computeLeaseExpiry(leaseSeconds: number | null, now = Date.now()): string {
+  const leaseMs =
+    leaseSeconds !== null && Number.isFinite(leaseSeconds) && leaseSeconds > 0
+      ? Math.min(Math.max(Math.floor(leaseSeconds), MIN_LEASE_SECONDS), MAX_LEASE_SECONDS) * 1000
+      : ASSUMED_LEASE_MS;
+  return new Date(now + leaseMs).toISOString();
 }
 
 /**
@@ -95,6 +203,10 @@ async function postToHub(mode: 'subscribe' | 'unsubscribe', channelId: string): 
   if (mode === 'subscribe' && process.env.WEBSUB_LEASE_SECONDS) {
     params.set('hub.lease_seconds', process.env.WEBSUB_LEASE_SECONDS);
   }
+
+  // Record intent before sending: with async verification the hub may call back
+  // before the POST response finishes returning.
+  recordPendingIntent(mode, channelId);
 
   let lastError = '';
 
@@ -228,9 +340,7 @@ export function recordVerification(
     return;
   }
 
-  const expiresAt = new Date(
-    Date.now() + (leaseSeconds && leaseSeconds > 0 ? leaseSeconds * 1000 : ASSUMED_LEASE_MS)
-  ).toISOString();
+  const expiresAt = computeLeaseExpiry(leaseSeconds);
 
   // A fresh handshake clears a 'degraded' mark: the subscription has just been
   // re-established, so it deserves another chance to prove itself.

@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import { GuildRow, WatchRow, getBotToken, getDatabase, watchersOf } from '../database/db';
-import { FeedEntry, watchUrl } from './feed';
+import { FeedEntry, sanitizeYouTubeLink } from './feed';
 import { sendMessage } from './discord';
 import { createLogger } from '../util/logger';
 
@@ -8,15 +8,54 @@ const log = createLogger('notify');
 
 export const DEFAULT_TEMPLATE = '{title} - {link}';
 
-function renderTemplate(template: string, entry: FeedEntry, sourceTitle: string | null): string {
+/**
+ * Breaks Discord mention syntax (@everyone, @here, <@id>, <@&roleId>) in
+ * untrusted feed text while keeping the text visually identical.
+ */
+export function sanitizeFeedText(value: string): string {
+  return value.replace(/@/g, '@\u200b');
+}
+
+/**
+ * Extracts only the user and role IDs explicitly written into the guild's own
+ * message template so Discord never pings mentions injected via video titles.
+ */
+export function extractTemplateMentions(template: string): {
+  parse: [];
+  users: string[];
+  roles: string[];
+} {
+  const users = new Set<string>();
+  const roles = new Set<string>();
+
+  for (const match of template.matchAll(/<@!?(\d{17,20})>/g)) {
+    if (users.size < 100) {
+      users.add(match[1]);
+    }
+  }
+  for (const match of template.matchAll(/<@&(\d{17,20})>/g)) {
+    if (roles.size < 100) {
+      roles.add(match[1]);
+    }
+  }
+
+  return { parse: [], users: [...users], roles: [...roles] };
+}
+
+export function renderTemplate(
+  template: string,
+  entry: FeedEntry,
+  sourceTitle: string | null
+): string {
+  const safeLink = sanitizeYouTubeLink(entry.link, entry.videoId);
   const values: Record<string, string> = {
-    title: entry.title || 'New video uploaded',
-    link: entry.link || watchUrl(entry.videoId),
-    url: entry.link || watchUrl(entry.videoId),
-    channel: sourceTitle || entry.author || entry.channelId,
-    author: entry.author || sourceTitle || entry.channelId,
+    title: sanitizeFeedText(entry.title || 'New video uploaded'),
+    link: safeLink,
+    url: safeLink,
+    channel: sanitizeFeedText(sourceTitle || entry.author || entry.channelId),
+    author: sanitizeFeedText(entry.author || sourceTitle || entry.channelId),
     videoId: entry.videoId,
-    published: entry.published || '',
+    published: sanitizeFeedText(entry.published || ''),
   };
 
   // Replace every occurrence — a single-shot replace silently drops repeated
@@ -73,8 +112,14 @@ export async function notifyWatch(
     return 'unconfigured';
   }
 
-  const message = renderTemplate(guild.message_template || DEFAULT_TEMPLATE, entry, sourceTitle);
-  const sent = await sendMessage(token, guild.notify_channel_id, message);
+  const template = guild.message_template || DEFAULT_TEMPLATE;
+  const message = renderTemplate(template, entry, sourceTitle);
+  const sent = await sendMessage(
+    token,
+    guild.notify_channel_id,
+    message,
+    extractTemplateMentions(template)
+  );
 
   if (!sent) {
     releaseClaim();

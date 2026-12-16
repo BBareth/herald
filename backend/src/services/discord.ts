@@ -3,6 +3,7 @@ import {
   ChannelType,
   Client,
   GatewayIntentBits,
+  MessageMentionOptions,
   PermissionFlagsBits,
   PresenceStatusData,
   TextChannel,
@@ -178,7 +179,8 @@ export async function listGuildChannels(token: string, guildId: string): Promise
 export async function sendMessage(
   token: string,
   channelId: string,
-  message: string
+  message: string,
+  allowedMentions: MessageMentionOptions = { parse: [] }
 ): Promise<boolean> {
   try {
     const discordClient = await initializeDiscordClient(token);
@@ -191,7 +193,7 @@ export async function sendMessage(
 
     await (channel as TextChannel).send({
       content: message.slice(0, 2000),
-      allowedMentions: { parse: ['users', 'roles'] },
+      allowedMentions,
     });
     return true;
   } catch (error) {
