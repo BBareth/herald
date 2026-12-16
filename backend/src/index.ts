@@ -14,6 +14,7 @@ import { startWebSubRenewalJob, stopWebSubRenewalJob } from './services/websub';
 import { startPoller, stopPoller } from './services/poller';
 import { disconnectDiscordClient, initializeDiscordClient } from './services/discord';
 import { authEnabled, cookieName, readSession } from './services/auth';
+import { rejectUnsafePaths, restrictDedicatedWebSubHost } from './util/httpSecurity';
 import { createLogger } from './util/logger';
 
 dotenv.config();
@@ -36,6 +37,8 @@ app.use(
   })
 );
 app.use(cookieParser());
+app.use(rejectUnsafePaths);
+app.use(restrictDedicatedWebSubHost());
 
 const jsonBody = express.json({ limit: '256kb' });
 
@@ -137,7 +140,18 @@ app.use((_req: Request, res: Response) => res.status(404).json({ error: 'Not fou
 
 app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
   log.error('Unhandled request error', err);
-  res.status(err?.status || 500).json({ error: err?.message || 'Internal server error' });
+  const status = Number(err?.status || err?.statusCode) || 500;
+  if (status >= 500) {
+    res.status(500).json({ error: 'Internal server error' });
+    return;
+  }
+  const message =
+    status === 413
+      ? 'Payload too large'
+      : status === 415
+      ? 'Unsupported content encoding'
+      : 'Bad request';
+  res.status(status).json({ error: message });
 });
 
 const server = app.listen(PORT, () => {

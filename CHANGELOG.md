@@ -3,6 +3,38 @@
 All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.4] — 2026-12-16
+
+### Security
+- Backend dependencies updated to clear every `npm audit` advisory, among them
+  a body-parser denial of service that was reachable without authentication
+  through the public WebSub callback.
+- Feed text can no longer ping anyone: video titles, authors and channel names
+  have their `@` mentions broken, and a message only pings the users and roles
+  written into the guild's own template.
+- When `WEBSUB_CALLBACK_BASE_URL` names its own host, that host answers only
+  `GET`/`POST /api/websub/callback`, so the dashboard API is not reachable
+  through it even if the proxy in front lets a request through. Paths with dot
+  segments, encoded slashes, backslashes or `//` are refused before routing.
+- The verification handshake checks `hub.mode`, accepts only canonical YouTube
+  topic URLs, confirms a subscribe only for a monitored channel and an
+  unsubscribe only one herald asked for, restricts the echoed challenge, and
+  clamps the lease to 60 s – 30 days.
+- Push bodies: the signature is checked before anything else, each signature
+  header has to name its algorithm correctly, compressed bodies are refused,
+  and the limit dropped from 4 MB to 256 KB (`WEBSUB_MAX_BODY_SIZE`).
+- The Atom parser no longer throws on invalid numeric entities, uses linear
+  scans instead of backtracking regexes, takes at most 15 entries per push and
+  keeps only valid video ids and https YouTube links.
+- Resolving a channel URL fetches YouTube addresses only and checks every
+  redirect hop.
+- Error responses no longer echo internal messages or setting names, untrusted
+  values are sanitised before they are logged, and the verify token comparison
+  no longer depends on its length.
+
+### Added
+- Backend test suite (`npm test` in `backend/`).
+
 ## [1.0.3] — 2026-09-17
 
 ### Changed

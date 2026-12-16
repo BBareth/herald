@@ -22,13 +22,46 @@ export function feedUrlFor(channelId: string): string {
   return `${FEED_URL}${encodeURIComponent(channelId)}`;
 }
 
+const MAX_REDIRECTS = 5;
+
+export function isAllowedYouTubeUrl(rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  return host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be';
+}
+
 async function fetchText(url: string, headers: Record<string, string>, timeoutMs = 15_000) {
-  const response = await fetch(url, {
-    headers: { 'User-Agent': USER_AGENT, ...headers },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  return response;
+  let currentUrl = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    if (!isAllowedYouTubeUrl(currentUrl)) {
+      throw new Error('Blocked non-YouTube URL');
+    }
+    const response = await fetch(currentUrl, {
+      headers: { 'User-Agent': USER_AGENT, ...headers },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      if (!location || hop === MAX_REDIRECTS) {
+        return response;
+      }
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+
+    return response;
+  }
+  throw new Error('Too many redirects');
 }
 
 export async function fetchChannelFeed(
@@ -137,6 +170,10 @@ export interface ResolvedChannel {
 // URLs, or a video URL, and resolves all of them to a canonical UC id.
 export async function resolveChannel(input: string): Promise<ResolvedChannel | null> {
   const normalized = normalizeChannelInput(input);
+  if (!isAllowedYouTubeUrl(normalized)) {
+    log.warn('Rejected non-YouTube channel URL');
+    return null;
+  }
   let channelId = extractChannelIdFromUrl(normalized);
 
   if (!channelId) {
