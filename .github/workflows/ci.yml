@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   backend:
-    name: Backend (typecheck, build)
+    name: Backend (typecheck, test, build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -27,16 +27,24 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
 
-      # better-sqlite3 has no prebuild for every runner and the compiler only
-      # needs its type definitions, so the native build is skipped here. The
-      # Docker job below compiles it for real.
+      # Install scripts stay disabled; only better-sqlite3 needs its native
+      # binding for the test suite, so that one package is rebuilt below instead
+      # of allowing every dependency's install scripts to run.
       - name: Install dependencies
         working-directory: backend
         run: npm ci --ignore-scripts
 
+      - name: Rebuild better-sqlite3
+        working-directory: backend
+        run: npm rebuild better-sqlite3
+
       - name: Typecheck
         working-directory: backend
         run: npx tsc --noEmit
+
+      - name: Test
+        working-directory: backend
+        run: npm test
 
       - name: Build
         working-directory: backend

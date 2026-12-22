@@ -26,6 +26,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a failed test leaves history exactly as it was, and a successful one records
   the manual post without consuming the normal dedupe claim.
 
+### Changed
+- CI now runs the backend test suite. The job still installs with
+  `--ignore-scripts` and rebuilds only `better-sqlite3` so the tests can open
+  SQLite without enabling every dependency's install scripts.
+
 ## [1.0.4] — 2026-12-16
 
 ### Security

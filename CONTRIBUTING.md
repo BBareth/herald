@@ -26,12 +26,13 @@ bot and a throwaway server; development posts real messages.
 
 On Windows, `npm install` in `backend/` may fail building better-sqlite3 without
 the Visual Studio build tools. `npm install --ignore-scripts` is enough to
-typecheck; run the real thing in Docker.
+typecheck; run `npm rebuild better-sqlite3` afterwards to run the tests (CI
+does this too), or run the real thing in Docker.
 
 ## Before opening a PR
 
 ```bash
-cd backend  && npx tsc --noEmit
+cd backend  && npx tsc --noEmit && npm test && npm run build
 cd frontend && npm run build
 docker build -t herald:test .
 ```
