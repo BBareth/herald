@@ -182,9 +182,25 @@ export function baselineVideos(watchId: string, entries: FeedEntry[]): void {
   run(entries);
 }
 
-export function lastNotificationAt(): string | null {
-  const row = getDatabase()
-    .prepare("SELECT MAX(sent_at) AS at FROM video_history WHERE source != 'baseline'")
-    .get() as { at: string | null };
+export function lastNotificationAt(guildIds: string[] | null = null): string | null {
+  const db = getDatabase();
+  if (guildIds === null) {
+    const row = db
+      .prepare("SELECT MAX(sent_at) AS at FROM video_history WHERE source != 'baseline'")
+      .get() as { at: string | null };
+    return row.at;
+  }
+  if (guildIds.length === 0) {
+    return null;
+  }
+  const placeholders = guildIds.map(() => '?').join(', ');
+  const row = db
+    .prepare(
+      `SELECT MAX(v.sent_at) AS at
+       FROM video_history v
+       JOIN watches w ON w.id = v.watch_id
+       WHERE v.source != 'baseline' AND w.guild_id IN (${placeholders})`
+    )
+    .get(...guildIds) as { at: string | null };
   return row.at;
 }

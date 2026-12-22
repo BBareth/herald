@@ -9,6 +9,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Saving a notification channel now checks that the channel belongs to that
   Discord server, and sending verifies the channel's server again at delivery
   time, so a manager of one server can no longer make the bot post in another.
+- With Discord login enabled, status responses are limited to the servers the
+  caller manages: `?guildId=` on another server is refused, and subscriptions,
+  recent posts, counts, and last notification/push/poll activity exclude other
+  servers. Poll-now and resubscribe-all likewise act only on managed servers.
 
 ## [1.0.4] — 2026-12-16
 

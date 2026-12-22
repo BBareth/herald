@@ -425,14 +425,33 @@ function needsRenewal(source: SourceRow): boolean {
  * Renews every subscription whose lease is missing or close to expiring.
  * Requests are spaced out because the hub throttles bursts from one subscriber.
  */
-export async function syncSubscriptions(force = false): Promise<{ renewed: number; failed: number }> {
+export async function syncSubscriptions(
+  force = false,
+  allowedGuildIds?: string[]
+): Promise<{ renewed: number; failed: number }> {
   if (sweepRunning || !websubConfigured()) {
     return { renewed: 0, failed: 0 };
   }
   sweepRunning = true;
 
   try {
-    const sources = getDatabase().prepare('SELECT * FROM youtube_sources').all() as SourceRow[];
+    const db = getDatabase();
+    const allowed = allowedGuildIds ? new Set(allowedGuildIds) : null;
+    let sources: SourceRow[];
+    if (allowed && allowed.size === 0) {
+      sources = [];
+    } else if (allowed) {
+      const guildIds = [...allowed];
+      sources = db
+        .prepare(
+          `SELECT DISTINCT s.* FROM youtube_sources s
+           JOIN watches w ON w.source_id = s.id
+           WHERE w.guild_id IN (${guildIds.map(() => '?').join(', ')})`
+        )
+        .all(...guildIds) as SourceRow[];
+    } else {
+      sources = db.prepare('SELECT * FROM youtube_sources').all() as SourceRow[];
+    }
     const due = sources.filter((source) => source.channel_id && (force || needsRenewal(source)));
 
     let renewed = 0;
