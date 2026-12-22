@@ -330,16 +330,18 @@ function migrateFromSingleGuild(database: Database.Database): void {
 
 /**
  * A live, hub-confirmed lease is 'verified'; 'active' additionally means a push
- * has been seen. Realigning on boot also clears labels left behind by a
- * throttled renewal attempt.
+ * has been seen. A 'degraded' mark survives a restart until a push or fresh
+ * verification proves delivery again. Realigning on boot also clears labels
+ * left behind by a throttled renewal attempt.
  */
 function reconcileSubscriptionLabels(database: Database.Database): void {
   database
     .prepare(
       `UPDATE youtube_sources
-       SET subscription_state = CASE
-             WHEN last_push_at IS NOT NULL THEN 'active'
+        SET subscription_state = CASE
              WHEN subscription_state = 'degraded' THEN 'degraded'
+             WHEN subscription_state = 'verified' THEN 'verified'
+             WHEN last_push_at IS NOT NULL THEN 'active'
              ELSE 'verified'
            END
        WHERE lease_expires_at IS NOT NULL AND lease_expires_at > ?`

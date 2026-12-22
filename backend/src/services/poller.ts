@@ -142,7 +142,8 @@ async function pollSource(
   if (missedPush) {
     recordMissedPush(
       source.channel_id,
-      'An upload arrived by polling well after publish despite a live subscription; push is not being delivered'
+      'An upload arrived by polling well after publish despite a live subscription; push is not being delivered',
+      source.last_push_at
     );
   }
 

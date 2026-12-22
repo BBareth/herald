@@ -18,6 +18,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Removed the conditional-GET feed cache. A cached `304` could keep the poller
   from retrying an upload whose Discord send had failed, and YouTube does not
   send validators anyway; every poll now reads the full feed.
+- Push health now marks a source `degraded` when a missed upload arrives even
+  if an earlier push had been delivered, stays degraded until a new push (or
+  fresh verification) proves delivery, and re-subscribes with a backoff so it
+  cannot loop handshakes every sweep.
 
 ## [1.0.4] — 2026-12-16
 

@@ -27,6 +27,7 @@ const ASSUMED_LEASE_MS = Number(process.env.WEBSUB_ASSUMED_LEASE_MS || 5 * 24 * 
 const MIN_LEASE_SECONDS = 60;
 const MAX_LEASE_SECONDS = 30 * 24 * 60 * 60;
 const PENDING_INTENT_TTL_MS = Number(process.env.WEBSUB_PENDING_INTENT_TTL_MS || 30 * 60 * 1000);
+const DEGRADED_RETRY_MS = Number(process.env.WEBSUB_DEGRADED_RETRY_MS || 6 * 60 * 60 * 1000);
 const HUB_TIMEOUT_MS = Number(process.env.WEBSUB_HUB_TIMEOUT_MS || 45_000);
 
 const YOUTUBE_CHANNEL_ID_RE = /^UC[\w-]{20,}$/;
@@ -38,6 +39,9 @@ const pendingIntents = new Map<string, number>();
 // and re-requesting it on a timer achieved nothing but load: 663 handshakes in
 // 54 hours. Renewal is now driven by the lease, and by evidence of an actually
 // missed push (see the poller), not by the absence of uploads.
+// A degraded mark stays until a push or fresh verification proves delivery, so
+// re-subscribe requests need their own backoff or every sweep would repeat them.
+const degradedRenewalAt = new Map<string, number>();
 
 let sweepTimer: NodeJS.Timeout | undefined;
 let sweepRunning = false;
@@ -282,8 +286,9 @@ function markSubscribeAttempt(channelId: string, error: string | null): void {
            subscription_state = CASE
              WHEN lease_expires_at IS NOT NULL AND lease_expires_at > ?
                THEN CASE
-                 WHEN last_push_at IS NOT NULL THEN 'active'
                  WHEN subscription_state = 'degraded' THEN 'degraded'
+                 WHEN subscription_state = 'verified' THEN 'verified'
+                 WHEN last_push_at IS NOT NULL THEN 'active'
                  ELSE 'verified'
                END
              WHEN ? IS NULL THEN 'pending'
@@ -337,23 +342,32 @@ export function recordVerification(
          WHERE channel_id = ?`
       )
       .run(channelId);
+    degradedRenewalAt.delete(channelId);
     return;
   }
 
   const expiresAt = computeLeaseExpiry(leaseSeconds);
 
   // A fresh handshake clears a 'degraded' mark: the subscription has just been
-  // re-established, so it deserves another chance to prove itself.
+  // re-established, so it deserves another chance to prove itself. It starts
+  // from 'verified', not 'active' — a push from before the degradation does not
+  // prove the new lease is delivering.
   getDatabase()
     .prepare(
       `UPDATE youtube_sources
-       SET subscription_state = CASE WHEN last_push_at IS NOT NULL THEN 'active' ELSE 'verified' END,
+       SET subscription_state = CASE
+             WHEN subscription_state = 'degraded' THEN 'verified'
+             WHEN subscription_state = 'verified' THEN 'verified'
+             WHEN last_push_at IS NOT NULL THEN 'active'
+             ELSE 'verified'
+           END,
            lease_expires_at = ?,
            last_verified_at = CURRENT_TIMESTAMP,
            last_error = NULL
        WHERE channel_id = ?`
     )
     .run(expiresAt, channelId);
+  degradedRenewalAt.delete(channelId);
 }
 
 /**
@@ -371,6 +385,7 @@ export function recordPushDelivery(channelId: string): void {
        WHERE channel_id = ?`
     )
     .run(channelId);
+  degradedRenewalAt.delete(channelId);
 }
 
 function parseSqlTime(value: string | null): number {
@@ -388,15 +403,38 @@ function parseSqlTime(value: string | null): number {
  * have pushed. This is the only reliable evidence that push is broken for a
  * channel, as opposed to merely unproven.
  */
-export function recordMissedPush(channelId: string, detail: string): void {
-  getDatabase()
-    .prepare(
-      `UPDATE youtube_sources
-       SET subscription_state = 'degraded', last_error = ?
-       WHERE channel_id = ? AND last_push_at IS NULL`
-    )
-    .run(detail, channelId);
-  log.warn(`${channelId}: ${detail}`);
+export function recordMissedPush(
+  channelId: string,
+  detail: string,
+  observedLastPushAt?: string | null
+): void {
+  const db = getDatabase();
+  // When the poller supplies the last_push_at it read at the start, a push that
+  // landed while the poll was in flight proves delivery works and cancels the
+  // degradation instead of flagging a false positive.
+  const result =
+    observedLastPushAt === undefined
+      ? db
+          .prepare(
+            `UPDATE youtube_sources
+             SET subscription_state = 'degraded', last_error = ?
+             WHERE channel_id = ?`
+          )
+          .run(detail, channelId)
+      : db
+          .prepare(
+            `UPDATE youtube_sources
+             SET subscription_state = 'degraded', last_error = ?
+             WHERE channel_id = ? AND last_push_at IS ?`
+          )
+          .run(detail, channelId, observedLastPushAt);
+  if (result.changes > 0) {
+    // Fresh evidence deserves a renewal attempt even if one was recently made.
+    degradedRenewalAt.delete(channelId);
+    log.warn(`${channelId}: ${detail}`);
+  } else {
+    log.info(`${channelId}: ignored missed-push mark; a push arrived during polling`);
+  }
 }
 
 function needsRenewal(source: SourceRow): boolean {
@@ -413,9 +451,11 @@ function needsRenewal(source: SourceRow): boolean {
   }
 
   // The poller caught an upload that push should have delivered, so the lease
-  // is live but the subscription is not working. Re-request it.
+  // is live but the subscription is not working. Re-request it, but not on
+  // every sweep while the degraded evidence remains.
   if (source.subscription_state === 'degraded') {
-    return true;
+    const lastAttempt = degradedRenewalAt.get(source.channel_id);
+    return lastAttempt === undefined || Date.now() - lastAttempt >= DEGRADED_RETRY_MS;
   }
 
   return false;
@@ -460,6 +500,9 @@ export async function syncSubscriptions(
     for (const [index, source] of due.entries()) {
       if (index > 0) {
         await sleep(REQUEST_SPACING_MS);
+      }
+      if (source.subscription_state === 'degraded') {
+        degradedRenewalAt.set(source.channel_id, Date.now());
       }
       try {
         await subscribeToChannel(source.channel_id);

@@ -133,14 +133,17 @@ statusRouter.get('/', (req: Request, res: Response) => {
     //   active   - a push has actually been delivered
     //   verified - lease is live and the hub confirmed it; nothing uploaded
     //              since to prove delivery, which is normal for a quiet channel
-    //   degraded - lease is live but an upload demonstrably bypassed it
+    //   degraded - lease is live but an upload demonstrably bypassed it, even
+    //              if an older push was delivered before that
     const state = !pushEnabled
       ? 'polling'
       : leaseValid
-      ? source.last_push_at
-        ? 'active'
-        : source.subscription_state === 'degraded'
+      ? source.subscription_state === 'degraded'
         ? 'degraded'
+        : source.subscription_state === 'verified'
+        ? 'verified'
+        : source.last_push_at
+        ? 'active'
         : 'verified'
       : expired
       ? 'expired'
