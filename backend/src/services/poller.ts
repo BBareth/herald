@@ -1,4 +1,4 @@
-import { SourceRow, getDatabase, watchersOf } from '../database/db';
+import { SourceRow, getDatabase, listSources, watchersOf } from '../database/db';
 import { fetchChannelFeed } from './youtube';
 import { baselineVideos, isVideoKnown, notifyWatch } from './notifier';
 import { recordMissedPush } from './websub';
@@ -22,54 +22,18 @@ const MISSED_PUSH_GRACE_MS = Number(process.env.POLL_MISSED_PUSH_GRACE_MS || 15 
 let pollTimer: NodeJS.Timeout | undefined;
 let pollRunning = false;
 let lastPollAt: string | null = null;
-let lastPollFound = 0;
-const lastPollByGuild = new Map<string, { lastPollAt: string; lastPollFound: number }>();
 
-export function getPollerStatus(guildIds: string[] | null = null) {
-  if (guildIds !== null) {
-    let latestAt: string | null = null;
-    let found = 0;
-    for (const guildId of new Set(guildIds)) {
-      const entry = lastPollByGuild.get(guildId);
-      if (!entry) {
-        continue;
-      }
-      found += entry.lastPollFound;
-      if (latestAt === null || entry.lastPollAt > latestAt) {
-        latestAt = entry.lastPollAt;
-      }
-    }
-    return {
-      enabled: POLL_INTERVAL_MS > 0,
-      intervalMs: POLL_INTERVAL_MS,
-      lastPollAt: latestAt,
-      lastPollFound: found,
-    };
-  }
+export function getPollerStatus() {
   return {
     enabled: POLL_INTERVAL_MS > 0,
     intervalMs: POLL_INTERVAL_MS,
     lastPollAt,
-    lastPollFound,
   };
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function pollSource(
-  source: SourceRow,
-  allowedGuildIds: Set<string> | null = null
-): Promise<{ sent: number; byGuild: Map<string, number> }> {
-  const watchers = watchersOf(source.channel_id).filter(
-    (watch) => allowedGuildIds === null || allowedGuildIds.has(watch.guild_id)
-  );
-  const byGuild = new Map<string, number>();
-  for (const watch of watchers) {
-    if (!byGuild.has(watch.guild_id)) {
-      byGuild.set(watch.guild_id, 0);
-    }
-  }
-
+async function pollSource(source: SourceRow, guildIds: string[] | null): Promise<number> {
   const feed = await fetchChannelFeed(source.channel_id);
 
   getDatabase()
@@ -77,7 +41,7 @@ async function pollSource(
     .run(source.id);
 
   if (!feed || feed.entries.length === 0) {
-    return { sent: 0, byGuild };
+    return 0;
   }
 
   if (feed.title && feed.title !== source.title) {
@@ -88,9 +52,13 @@ async function pollSource(
 
   const leaseExpiresAt = source.lease_expires_at ? Date.parse(source.lease_expires_at) : NaN;
   const leaseLive = !Number.isNaN(leaseExpiresAt) && leaseExpiresAt > Date.now();
+  const watchers = watchersOf(source.channel_id).filter(
+    (watch) => guildIds === null || guildIds.includes(watch.guild_id)
+  );
 
   let sent = 0;
-  let missedPush = false;
+  // Publish time of the newest upload that push should have delivered by now.
+  let missedPublishedAt = NaN;
 
   // Each guild has its own history, so "new" is decided per watch.
   for (const watch of watchers) {
@@ -130,28 +98,24 @@ async function pollSource(
         continue;
       }
       sent++;
-      byGuild.set(watch.guild_id, (byGuild.get(watch.guild_id) || 0) + 1);
 
       const published = Date.parse(entry.published || '');
       if (leaseLive && !Number.isNaN(published) && Date.now() - published > MISSED_PUSH_GRACE_MS) {
-        missedPush = true;
+        missedPublishedAt = published;
       }
     }
   }
 
-  if (missedPush) {
-    recordMissedPush(
-      source.channel_id,
-      'An upload arrived by polling well after publish despite a live subscription; push is not being delivered',
-      source.last_push_at
-    );
+  if (!Number.isNaN(missedPublishedAt)) {
+    recordMissedPush(source.channel_id, missedPublishedAt);
   }
 
-  return { sent, byGuild };
+  return sent;
 }
 
+/** Checks every source, or only those watched by the given guilds. */
 export async function pollAllSources(
-  allowedGuildIds?: string[]
+  guildIds: string[] | null = null
 ): Promise<{ checked: number; sent: number }> {
   if (pollRunning) {
     return { checked: 0, sent: 0 };
@@ -159,52 +123,21 @@ export async function pollAllSources(
   pollRunning = true;
 
   try {
-    const db = getDatabase();
-    const allowed = allowedGuildIds ? new Set(allowedGuildIds) : null;
-    let sources: SourceRow[];
-    if (allowed && allowed.size === 0) {
-      sources = [];
-    } else if (allowed) {
-      const guildIds = [...allowed];
-      sources = db
-        .prepare(
-          `SELECT DISTINCT s.* FROM youtube_sources s
-           JOIN watches w ON w.source_id = s.id
-           WHERE w.guild_id IN (${guildIds.map(() => '?').join(', ')})`
-        )
-        .all(...guildIds) as SourceRow[];
-    } else {
-      sources = db
-        .prepare(
-          `SELECT s.* FROM youtube_sources s
-           WHERE EXISTS (SELECT 1 FROM watches w WHERE w.source_id = s.id)`
-        )
-        .all() as SourceRow[];
-    }
+    const sources = listSources(guildIds);
     let sent = 0;
-    const foundByGuild = new Map<string, number>();
 
     for (const [index, source] of sources.entries()) {
       if (index > 0) {
         await sleep(POLL_SPACING_MS);
       }
       try {
-        const result = await pollSource(source, allowed);
-        sent += result.sent;
-        for (const [guildId, count] of result.byGuild) {
-          foundByGuild.set(guildId, (foundByGuild.get(guildId) || 0) + count);
-        }
+        sent += await pollSource(source, guildIds);
       } catch (error) {
         log.error(`Poll failed for ${source.channel_id}`, error);
       }
     }
 
-    const finishedAt = new Date().toISOString();
-    lastPollAt = finishedAt;
-    lastPollFound = sent;
-    for (const [guildId, count] of foundByGuild) {
-      lastPollByGuild.set(guildId, { lastPollAt: finishedAt, lastPollFound: count });
-    }
+    lastPollAt = new Date().toISOString();
     if (sent > 0) {
       log.info(`Poll pass posted ${sent} notification(s) missed by WebSub`);
     }

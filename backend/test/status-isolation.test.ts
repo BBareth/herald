@@ -121,7 +121,7 @@ test('status and actions are scoped to manageable guilds when login is enabled',
     assert.equal(ownGuild.json.websub.total, 1);
     assert.equal(ownGuild.json.websub.active, 1);
     assert.equal(ownGuild.json.lastNotificationAt, '2026-01-01 00:00:00');
-    assert.equal(ownGuild.json.websub.lastPushAt, '2026-01-01T00:00:00.000Z');
+    assert.equal(ownGuild.json.websub.lastPushAt, '2026-01-01 00:00:00');
 
     // No guildId: every guild-derived field is limited to manageable servers.
     const unscoped = await request(port, 'GET', '/api/status', {
@@ -136,7 +136,7 @@ test('status and actions are scoped to manageable guilds when login is enabled',
     assert.equal(unscoped.json.websub.healthy, 1);
     assert.equal(unscoped.json.websub.active, 1);
     assert.equal(unscoped.json.lastNotificationAt, '2026-01-01 00:00:00');
-    assert.equal(unscoped.json.websub.lastPushAt, '2026-01-01T00:00:00.000Z');
+    assert.equal(unscoped.json.websub.lastPushAt, '2026-01-01 00:00:00');
     assert.ok(!unscoped.body.includes('Channel B'));
     assert.ok(!unscoped.body.includes('vid00000002'));
 
@@ -157,7 +157,7 @@ test('status and actions are scoped to manageable guilds when login is enabled',
     assert.equal(bothGuilds.json.subscriptions.length, 2);
     assert.equal(bothGuilds.json.recent.length, 2);
     assert.equal(bothGuilds.json.lastNotificationAt, '2026-02-01 00:00:00');
-    assert.equal(bothGuilds.json.websub.lastPushAt, '2026-02-01T00:00:00.000Z');
+    assert.equal(bothGuilds.json.websub.lastPushAt, '2026-02-01 00:00:00');
 
     // resubscribe-all only touches sources watched by the caller's guilds.
     const originalFetch = global.fetch;

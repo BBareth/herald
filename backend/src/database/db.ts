@@ -338,7 +338,7 @@ function reconcileSubscriptionLabels(database: Database.Database): void {
   database
     .prepare(
       `UPDATE youtube_sources
-        SET subscription_state = CASE
+       SET subscription_state = CASE
              WHEN subscription_state = 'degraded' THEN 'degraded'
              WHEN subscription_state = 'verified' THEN 'verified'
              WHEN last_push_at IS NOT NULL THEN 'active'
@@ -406,6 +406,25 @@ export function listWatches(guildId: string): WatchWithSource[] {
        ORDER BY w.created_at DESC`
     )
     .all(guildId) as WatchWithSource[];
+}
+
+/**
+ * YouTube sources watched by any of these guilds. `null` means every guild; an
+ * empty list means none, which must not fall back to everything.
+ */
+export function listSources(guildIds: string[] | null = null): SourceRow[] {
+  const db = getDatabase();
+  if (guildIds === null) {
+    return db.prepare('SELECT * FROM youtube_sources').all() as SourceRow[];
+  }
+  return db
+    .prepare(
+      `SELECT * FROM youtube_sources
+       WHERE id IN (
+         SELECT source_id FROM watches WHERE guild_id IN (SELECT value FROM json_each(?))
+       )`
+    )
+    .all(JSON.stringify(guildIds)) as SourceRow[];
 }
 
 /** Every guild watching a given YouTube channel, with its delivery settings. */

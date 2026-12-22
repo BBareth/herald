@@ -34,7 +34,7 @@ export interface Status {
     degraded: number;
     total: number;
   };
-  poller: { enabled: boolean; intervalMs: number; lastPollAt: string | null; lastPollFound: number };
+  poller: { enabled: boolean; intervalMs: number; lastPollAt: string | null };
   lastNotificationAt: string | null;
   subscriptions: Subscription[];
   recent: RecentVideo[];

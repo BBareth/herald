@@ -1,4 +1,4 @@
-import { SourceRow, getDatabase } from '../database/db';
+import { SourceRow, getDatabase, listSources } from '../database/db';
 import { createLogger } from '../util/logger';
 
 const log = createLogger('websub');
@@ -39,9 +39,6 @@ const pendingIntents = new Map<string, number>();
 // and re-requesting it on a timer achieved nothing but load: 663 handshakes in
 // 54 hours. Renewal is now driven by the lease, and by evidence of an actually
 // missed push (see the poller), not by the absence of uploads.
-// A degraded mark stays until a push or fresh verification proves delivery, so
-// re-subscribe requests need their own backoff or every sweep would repeat them.
-const degradedRenewalAt = new Map<string, number>();
 
 let sweepTimer: NodeJS.Timeout | undefined;
 let sweepRunning = false;
@@ -342,7 +339,6 @@ export function recordVerification(
          WHERE channel_id = ?`
       )
       .run(channelId);
-    degradedRenewalAt.delete(channelId);
     return;
   }
 
@@ -367,7 +363,6 @@ export function recordVerification(
        WHERE channel_id = ?`
     )
     .run(expiresAt, channelId);
-  degradedRenewalAt.delete(channelId);
 }
 
 /**
@@ -385,7 +380,6 @@ export function recordPushDelivery(channelId: string): void {
        WHERE channel_id = ?`
     )
     .run(channelId);
-  degradedRenewalAt.delete(channelId);
 }
 
 function parseSqlTime(value: string | null): number {
@@ -399,42 +393,30 @@ function parseSqlTime(value: string | null): number {
 }
 
 /**
- * Records that an upload arrived via polling which a live subscription should
- * have pushed. This is the only reliable evidence that push is broken for a
- * channel, as opposed to merely unproven.
+ * Records that an upload published at `publishedAt` arrived via polling although
+ * a live subscription should have pushed it. This is the only reliable evidence
+ * that push is broken for a channel, as opposed to merely unproven.
+ *
+ * A push received since that upload disproves it: the push did arrive and only
+ * the Discord send failed, leaving the retry to the poller.
  */
-export function recordMissedPush(
-  channelId: string,
-  detail: string,
-  observedLastPushAt?: string | null
-): void {
+export function recordMissedPush(channelId: string, publishedAt: number): void {
   const db = getDatabase();
-  // When the poller supplies the last_push_at it read at the start, a push that
-  // landed while the poll was in flight proves delivery works and cancels the
-  // degradation instead of flagging a false positive.
-  const result =
-    observedLastPushAt === undefined
-      ? db
-          .prepare(
-            `UPDATE youtube_sources
-             SET subscription_state = 'degraded', last_error = ?
-             WHERE channel_id = ?`
-          )
-          .run(detail, channelId)
-      : db
-          .prepare(
-            `UPDATE youtube_sources
-             SET subscription_state = 'degraded', last_error = ?
-             WHERE channel_id = ? AND last_push_at IS ?`
-          )
-          .run(detail, channelId, observedLastPushAt);
-  if (result.changes > 0) {
-    // Fresh evidence deserves a renewal attempt even if one was recently made.
-    degradedRenewalAt.delete(channelId);
-    log.warn(`${channelId}: ${detail}`);
-  } else {
-    log.info(`${channelId}: ignored missed-push mark; a push arrived during polling`);
+  const source = db
+    .prepare('SELECT last_push_at FROM youtube_sources WHERE channel_id = ?')
+    .get(channelId) as { last_push_at: string | null } | undefined;
+  if (!source || parseSqlTime(source.last_push_at) >= publishedAt) {
+    return;
   }
+
+  const detail =
+    'An upload arrived by polling well after publish despite a live subscription; push is not being delivered';
+  db.prepare(
+    `UPDATE youtube_sources
+     SET subscription_state = 'degraded', last_error = ?
+     WHERE channel_id = ?`
+  ).run(detail, channelId);
+  log.warn(`${channelId}: ${detail}`);
 }
 
 function needsRenewal(source: SourceRow): boolean {
@@ -452,22 +434,23 @@ function needsRenewal(source: SourceRow): boolean {
 
   // The poller caught an upload that push should have delivered, so the lease
   // is live but the subscription is not working. Re-request it, but not on
-  // every sweep while the degraded evidence remains.
+  // every sweep: the mark stays until a push or a new handshake clears it.
   if (source.subscription_state === 'degraded') {
-    const lastAttempt = degradedRenewalAt.get(source.channel_id);
-    return lastAttempt === undefined || Date.now() - lastAttempt >= DEGRADED_RETRY_MS;
+    const lastAttempt = parseSqlTime(source.last_subscribed_at);
+    return Number.isNaN(lastAttempt) || Date.now() - lastAttempt >= DEGRADED_RETRY_MS;
   }
 
   return false;
 }
 
 /**
- * Renews every subscription whose lease is missing or close to expiring.
+ * Renews every subscription whose lease is missing or close to expiring, or only
+ * those watched by the given guilds.
  * Requests are spaced out because the hub throttles bursts from one subscriber.
  */
 export async function syncSubscriptions(
   force = false,
-  allowedGuildIds?: string[]
+  guildIds: string[] | null = null
 ): Promise<{ renewed: number; failed: number }> {
   if (sweepRunning || !websubConfigured()) {
     return { renewed: 0, failed: 0 };
@@ -475,23 +458,7 @@ export async function syncSubscriptions(
   sweepRunning = true;
 
   try {
-    const db = getDatabase();
-    const allowed = allowedGuildIds ? new Set(allowedGuildIds) : null;
-    let sources: SourceRow[];
-    if (allowed && allowed.size === 0) {
-      sources = [];
-    } else if (allowed) {
-      const guildIds = [...allowed];
-      sources = db
-        .prepare(
-          `SELECT DISTINCT s.* FROM youtube_sources s
-           JOIN watches w ON w.source_id = s.id
-           WHERE w.guild_id IN (${guildIds.map(() => '?').join(', ')})`
-        )
-        .all(...guildIds) as SourceRow[];
-    } else {
-      sources = db.prepare('SELECT * FROM youtube_sources').all() as SourceRow[];
-    }
+    const sources = listSources(guildIds);
     const due = sources.filter((source) => source.channel_id && (force || needsRenewal(source)));
 
     let renewed = 0;
@@ -500,9 +467,6 @@ export async function syncSubscriptions(
     for (const [index, source] of due.entries()) {
       if (index > 0) {
         await sleep(REQUEST_SPACING_MS);
-      }
-      if (source.subscription_state === 'degraded') {
-        degradedRenewalAt.set(source.channel_id, Date.now());
       }
       try {
         await subscribeToChannel(source.channel_id);

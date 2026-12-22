@@ -79,7 +79,7 @@ test('push health degrades after an old push and recovers on a later push or fre
     const before = await getSourceState(port);
     assert.equal(before.state, 'active');
 
-    websub.recordMissedPush(CHANNEL_ID, 'Upload bypassed push');
+    websub.recordMissedPush(CHANNEL_ID, Date.now());
     const degraded = await getSourceState(port);
     assert.equal(degraded.state, 'degraded');
 
@@ -91,14 +91,14 @@ test('push health degrades after an old push and recovers on a later push or fre
     const activeAgain = await getSourceState(port);
     assert.equal(activeAgain.state, 'active');
 
-    // A stale poll snapshot must not degrade a source whose push landed meanwhile.
-    websub.recordMissedPush(CHANNEL_ID, 'Stale snapshot', '1999-01-01 00:00:00');
+    // The push for this upload did arrive; only its Discord send was retried.
+    websub.recordMissedPush(CHANNEL_ID, Date.now() - 20 * 60 * 1000);
     const stillActive = await getSourceState(port);
     assert.equal(stillActive.state, 'active');
   });
 });
 
-test('a degraded source re-subscribes once per missed push instead of every sweep', async () => {
+test('a degraded source does not re-subscribe on every sweep', async () => {
   const db = dbModule.getDatabase();
   const originalFetch = global.fetch;
   const hubRequests: string[] = [];
@@ -111,14 +111,15 @@ test('a degraded source re-subscribes once per missed push instead of every swee
     throw new Error(`unexpected fetch ${url}`);
   };
   try {
-    websub.recordMissedPush(CHANNEL_ID, 'Upload bypassed push');
+    // Published after the last push, so that push does not explain it.
+    websub.recordMissedPush(CHANNEL_ID, Date.now() + 60_000);
     const first = await websub.syncSubscriptions();
     assert.equal(first.renewed, 1);
     assert.equal(hubRequests.length, 1);
     assert.ok(hubRequests[0].includes(CHANNEL_ID));
     // Preserve degraded until a push or verification proves delivery.
     const row = db
-      .prepare("SELECT subscription_state FROM youtube_sources WHERE channel_id = ?")
+      .prepare('SELECT subscription_state FROM youtube_sources WHERE channel_id = ?')
       .get(CHANNEL_ID) as { subscription_state: string };
     assert.equal(row.subscription_state, 'degraded');
 
@@ -126,9 +127,8 @@ test('a degraded source re-subscribes once per missed push instead of every swee
     assert.equal(second.renewed, 0);
     assert.equal(hubRequests.length, 1);
 
-    // A later push makes it active, and fresh missed-push evidence may renew again.
-    websub.recordPushDelivery(CHANNEL_ID);
-    websub.recordMissedPush(CHANNEL_ID, 'Another upload bypassed push');
+    // Still unproven hours later: worth asking again.
+    db.prepare("UPDATE youtube_sources SET last_subscribed_at = datetime('now', '-7 hours')").run();
     const third = await websub.syncSubscriptions();
     assert.equal(third.renewed, 1);
     assert.equal(hubRequests.length, 2);

@@ -74,14 +74,6 @@ export interface FanoutResult {
   unconfigured: number;
 }
 
-export interface NotifyOptions {
-  /**
-   * Used by the manual Test button: post even when the video is already in
-   * history, and only write history after the send actually succeeds.
-   */
-  skipClaim?: boolean;
-}
-
 /**
  * Delivers one upload to a single guild's watch.
  *
@@ -94,14 +86,15 @@ export async function notifyWatch(
   guild: GuildRow,
   entry: FeedEntry,
   sourceTitle: string | null,
-  source: NotifySource,
-  options: NotifyOptions = {}
+  source: NotifySource
 ): Promise<'sent' | 'duplicate' | 'failed' | 'unconfigured'> {
   const db = getDatabase();
   const token = getBotToken();
-  const skipClaim = Boolean(options.skipClaim);
+  // The Test button posts even when the video is already in history, and only
+  // touches history once the post succeeded.
+  const claims = source !== 'manual';
 
-  if (!skipClaim) {
+  if (claims) {
     const claim = db
       .prepare(
         `INSERT OR IGNORE INTO video_history (id, watch_id, video_id, title, source, sent_at)
@@ -115,7 +108,7 @@ export async function notifyWatch(
   }
 
   const releaseClaim = () => {
-    if (!skipClaim) {
+    if (claims) {
       db.prepare('DELETE FROM video_history WHERE watch_id = ? AND video_id = ?').run(
         watch.id,
         entry.videoId
@@ -144,7 +137,7 @@ export async function notifyWatch(
     return 'failed';
   }
 
-  if (skipClaim) {
+  if (!claims) {
     db.prepare(
       `INSERT INTO video_history (id, watch_id, video_id, title, source, sent_at)
        VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -209,25 +202,25 @@ export function baselineVideos(watchId: string, entries: FeedEntry[]): void {
   run(entries);
 }
 
-export function lastNotificationAt(guildIds: string[] | null = null): string | null {
-  const db = getDatabase();
-  if (guildIds === null) {
-    const row = db
-      .prepare("SELECT MAX(sent_at) AS at FROM video_history WHERE source != 'baseline'")
-      .get() as { at: string | null };
-    return row.at;
-  }
-  if (guildIds.length === 0) {
-    return null;
-  }
-  const placeholders = guildIds.map(() => '?').join(', ');
-  const row = db
+export interface SentVideo {
+  video_id: string;
+  title: string | null;
+  source: string;
+  sent_at: string;
+  channel_title: string | null;
+}
+
+/** Latest posted videos, newest first, optionally only for these guilds. */
+export function recentNotifications(guildIds: string[] | null, limit = 15): SentVideo[] {
+  return getDatabase()
     .prepare(
-      `SELECT MAX(v.sent_at) AS at
+      `SELECT v.video_id, v.title, v.source, v.sent_at, s.title AS channel_title
        FROM video_history v
        JOIN watches w ON w.id = v.watch_id
-       WHERE v.source != 'baseline' AND w.guild_id IN (${placeholders})`
+       JOIN youtube_sources s ON s.id = w.source_id
+       WHERE v.source != 'baseline'
+         AND (@guilds IS NULL OR w.guild_id IN (SELECT value FROM json_each(@guilds)))
+       ORDER BY v.sent_at DESC LIMIT @limit`
     )
-    .get(...guildIds) as { at: string | null };
-  return row.at;
+    .all({ guilds: guildIds && JSON.stringify(guildIds), limit }) as SentVideo[];
 }

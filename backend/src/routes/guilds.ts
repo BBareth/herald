@@ -249,8 +249,7 @@ function findWatch(guildId: string, watchId: string): WatchWithSource | undefine
 }
 
 // Posts the newest video regardless of history, to confirm the Discord side
-// works without waiting for an upload. skipClaim leaves history untouched
-// unless the post actually succeeds.
+// works without waiting for an upload. History only changes if the post succeeds.
 guildRouter.post('/:guildId/watches/:watchId/test', async (req: Request, res: Response) => {
   const guild = requireGuildAccess(req, res);
   if (!guild) {
@@ -267,7 +266,7 @@ guildRouter.post('/:guildId/watches/:watchId/test', async (req: Request, res: Re
     return res.status(502).json({ error: 'Could not read the channel feed' });
   }
 
-  const result = await notifyWatch(watch, guild, entry, watch.title, 'manual', { skipClaim: true });
+  const result = await notifyWatch(watch, guild, entry, watch.title, 'manual');
   if (result !== 'sent') {
     return res.status(502).json({
       error:

@@ -3,33 +3,28 @@
 All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [1.0.5] — 2026-12-22
 
 ### Security
-- Saving a notification channel now checks that the channel belongs to that
-  Discord server, and sending verifies the channel's server again at delivery
-  time, so a manager of one server can no longer make the bot post in another.
-- With Discord login enabled, status responses are limited to the servers the
-  caller manages: `?guildId=` on another server is refused, and subscriptions,
-  recent posts, counts, and last notification/push/poll activity exclude other
-  servers. Poll-now and resubscribe-all likewise act only on managed servers.
+- A notification channel must belong to the server it is saved for, and herald
+  checks again before posting. Someone managing one server could make the bot
+  post in another by saving that server's channel ID.
+- With Discord login on, the status page and its **Poll now** and **Resubscribe all**
+  actions only cover servers you manage. Any signed-in user could read every
+  server's subscriptions and post history, and trigger those actions for all.
 
 ### Fixed
-- Removed the conditional-GET feed cache. A cached `304` could keep the poller
-  from retrying an upload whose Discord send had failed, and YouTube does not
-  send validators anyway; every poll now reads the full feed.
-- Push health now marks a source `degraded` when a missed upload arrives even
-  if an earlier push had been delivered, stays degraded until a new push (or
-  fresh verification) proves delivery, and re-subscribes with a backoff so it
-  cannot loop handshakes every sweep.
-- The **Test** button no longer deletes the video's history before posting;
-  a failed test leaves history exactly as it was, and a successful one records
-  the manual post without consuming the normal dedupe claim.
+- A post that failed to reach Discord is always retried. The feed cache could
+  hide the upload from later polls if YouTube sent cache headers; it is gone.
+- Push delivery that breaks after having worked is now noticed: the channel is
+  marked `degraded` and re-subscribed, at most every six hours. Before, one
+  push ever received hid the problem for good.
+- A failed **Test** no longer removes the video from history, which made the
+  next poll announce it as new.
+- "Last push" on the status page survives a restart, and is per server.
 
 ### Changed
-- CI now runs the backend test suite. The job still installs with
-  `--ignore-scripts` and rebuilds only `better-sqlite3` so the tests can open
-  SQLite without enabling every dependency's install scripts.
+- CI runs the backend tests.
 
 ## [1.0.4] — 2026-12-16
 
