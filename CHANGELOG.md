@@ -22,6 +22,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   if an earlier push had been delivered, stays degraded until a new push (or
   fresh verification) proves delivery, and re-subscribes with a backoff so it
   cannot loop handshakes every sweep.
+- The **Test** button no longer deletes the video's history before posting;
+  a failed test leaves history exactly as it was, and a successful one records
+  the manual post without consuming the normal dedupe claim.
 
 ## [1.0.4] — 2026-12-16
 

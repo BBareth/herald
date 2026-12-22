@@ -74,6 +74,14 @@ export interface FanoutResult {
   unconfigured: number;
 }
 
+export interface NotifyOptions {
+  /**
+   * Used by the manual Test button: post even when the video is already in
+   * history, and only write history after the send actually succeeds.
+   */
+  skipClaim?: boolean;
+}
+
 /**
  * Delivers one upload to a single guild's watch.
  *
@@ -86,26 +94,34 @@ export async function notifyWatch(
   guild: GuildRow,
   entry: FeedEntry,
   sourceTitle: string | null,
-  source: NotifySource
+  source: NotifySource,
+  options: NotifyOptions = {}
 ): Promise<'sent' | 'duplicate' | 'failed' | 'unconfigured'> {
   const db = getDatabase();
   const token = getBotToken();
+  const skipClaim = Boolean(options.skipClaim);
 
-  const claim = db
-    .prepare(
-      `INSERT OR IGNORE INTO video_history (id, watch_id, video_id, title, source, sent_at)
-       VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`
-    )
-    .run(uuidv4(), watch.id, entry.videoId, entry.title || null, source);
+  if (!skipClaim) {
+    const claim = db
+      .prepare(
+        `INSERT OR IGNORE INTO video_history (id, watch_id, video_id, title, source, sent_at)
+         VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`
+      )
+      .run(uuidv4(), watch.id, entry.videoId, entry.title || null, source);
 
-  if (claim.changes === 0) {
-    return 'duplicate';
+    if (claim.changes === 0) {
+      return 'duplicate';
+    }
   }
 
-  const releaseClaim = () =>
-    db
-      .prepare('DELETE FROM video_history WHERE watch_id = ? AND video_id = ?')
-      .run(watch.id, entry.videoId);
+  const releaseClaim = () => {
+    if (!skipClaim) {
+      db.prepare('DELETE FROM video_history WHERE watch_id = ? AND video_id = ?').run(
+        watch.id,
+        entry.videoId
+      );
+    }
+  };
 
   if (!token || !guild.notify_channel_id) {
     releaseClaim();
@@ -126,6 +142,17 @@ export async function notifyWatch(
     releaseClaim();
     log.warn(`Send failed for ${entry.videoId} in guild ${guild.id}; will retry`);
     return 'failed';
+  }
+
+  if (skipClaim) {
+    db.prepare(
+      `INSERT INTO video_history (id, watch_id, video_id, title, source, sent_at)
+       VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(watch_id, video_id) DO UPDATE SET
+         title = excluded.title,
+         source = excluded.source,
+         sent_at = CURRENT_TIMESTAMP`
+    ).run(uuidv4(), watch.id, entry.videoId, entry.title || null, source);
   }
 
   db.prepare('UPDATE watches SET last_notified_at = CURRENT_TIMESTAMP WHERE id = ?').run(watch.id);
