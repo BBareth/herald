@@ -90,22 +90,31 @@ export async function notifyWatch(
 ): Promise<'sent' | 'duplicate' | 'failed' | 'unconfigured'> {
   const db = getDatabase();
   const token = getBotToken();
+  // The Test button posts even when the video is already in history, and only
+  // touches history once the post succeeded.
+  const claims = source !== 'manual';
 
-  const claim = db
-    .prepare(
-      `INSERT OR IGNORE INTO video_history (id, watch_id, video_id, title, source, sent_at)
-       VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`
-    )
-    .run(uuidv4(), watch.id, entry.videoId, entry.title || null, source);
+  if (claims) {
+    const claim = db
+      .prepare(
+        `INSERT OR IGNORE INTO video_history (id, watch_id, video_id, title, source, sent_at)
+         VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`
+      )
+      .run(uuidv4(), watch.id, entry.videoId, entry.title || null, source);
 
-  if (claim.changes === 0) {
-    return 'duplicate';
+    if (claim.changes === 0) {
+      return 'duplicate';
+    }
   }
 
-  const releaseClaim = () =>
-    db
-      .prepare('DELETE FROM video_history WHERE watch_id = ? AND video_id = ?')
-      .run(watch.id, entry.videoId);
+  const releaseClaim = () => {
+    if (claims) {
+      db.prepare('DELETE FROM video_history WHERE watch_id = ? AND video_id = ?').run(
+        watch.id,
+        entry.videoId
+      );
+    }
+  };
 
   if (!token || !guild.notify_channel_id) {
     releaseClaim();
@@ -118,6 +127,7 @@ export async function notifyWatch(
     token,
     guild.notify_channel_id,
     message,
+    guild.id,
     extractTemplateMentions(template)
   );
 
@@ -125,6 +135,17 @@ export async function notifyWatch(
     releaseClaim();
     log.warn(`Send failed for ${entry.videoId} in guild ${guild.id}; will retry`);
     return 'failed';
+  }
+
+  if (!claims) {
+    db.prepare(
+      `INSERT INTO video_history (id, watch_id, video_id, title, source, sent_at)
+       VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(watch_id, video_id) DO UPDATE SET
+         title = excluded.title,
+         source = excluded.source,
+         sent_at = CURRENT_TIMESTAMP`
+    ).run(uuidv4(), watch.id, entry.videoId, entry.title || null, source);
   }
 
   db.prepare('UPDATE watches SET last_notified_at = CURRENT_TIMESTAMP WHERE id = ?').run(watch.id);
@@ -181,9 +202,25 @@ export function baselineVideos(watchId: string, entries: FeedEntry[]): void {
   run(entries);
 }
 
-export function lastNotificationAt(): string | null {
-  const row = getDatabase()
-    .prepare("SELECT MAX(sent_at) AS at FROM video_history WHERE source != 'baseline'")
-    .get() as { at: string | null };
-  return row.at;
+export interface SentVideo {
+  video_id: string;
+  title: string | null;
+  source: string;
+  sent_at: string;
+  channel_title: string | null;
+}
+
+/** Latest posted videos, newest first, optionally only for these guilds. */
+export function recentNotifications(guildIds: string[] | null, limit = 15): SentVideo[] {
+  return getDatabase()
+    .prepare(
+      `SELECT v.video_id, v.title, v.source, v.sent_at, s.title AS channel_title
+       FROM video_history v
+       JOIN watches w ON w.id = v.watch_id
+       JOIN youtube_sources s ON s.id = w.source_id
+       WHERE v.source != 'baseline'
+         AND (@guilds IS NULL OR w.guild_id IN (SELECT value FROM json_each(@guilds)))
+       ORDER BY v.sent_at DESC LIMIT @limit`
+    )
+    .all({ guilds: guildIds && JSON.stringify(guildIds), limit }) as SentVideo[];
 }

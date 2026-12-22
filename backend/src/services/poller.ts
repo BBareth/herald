@@ -1,4 +1,4 @@
-import { SourceRow, getDatabase, watchersOf } from '../database/db';
+import { SourceRow, getDatabase, listSources, watchersOf } from '../database/db';
 import { fetchChannelFeed } from './youtube';
 import { baselineVideos, isVideoKnown, notifyWatch } from './notifier';
 import { recordMissedPush } from './websub';
@@ -22,27 +22,25 @@ const MISSED_PUSH_GRACE_MS = Number(process.env.POLL_MISSED_PUSH_GRACE_MS || 15 
 let pollTimer: NodeJS.Timeout | undefined;
 let pollRunning = false;
 let lastPollAt: string | null = null;
-let lastPollFound = 0;
 
 export function getPollerStatus() {
   return {
     enabled: POLL_INTERVAL_MS > 0,
     intervalMs: POLL_INTERVAL_MS,
     lastPollAt,
-    lastPollFound,
   };
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function pollSource(source: SourceRow): Promise<number> {
+async function pollSource(source: SourceRow, guildIds: string[] | null): Promise<number> {
   const feed = await fetchChannelFeed(source.channel_id);
 
   getDatabase()
     .prepare('UPDATE youtube_sources SET last_polled_at = CURRENT_TIMESTAMP WHERE id = ?')
     .run(source.id);
 
-  if (!feed || feed.notModified || feed.entries.length === 0) {
+  if (!feed || feed.entries.length === 0) {
     return 0;
   }
 
@@ -54,10 +52,13 @@ async function pollSource(source: SourceRow): Promise<number> {
 
   const leaseExpiresAt = source.lease_expires_at ? Date.parse(source.lease_expires_at) : NaN;
   const leaseLive = !Number.isNaN(leaseExpiresAt) && leaseExpiresAt > Date.now();
-  const watchers = watchersOf(source.channel_id);
+  const watchers = watchersOf(source.channel_id).filter(
+    (watch) => guildIds === null || guildIds.includes(watch.guild_id)
+  );
 
   let sent = 0;
-  let missedPush = false;
+  // Publish time of the newest upload that push should have delivered by now.
+  let missedPublishedAt = NaN;
 
   // Each guild has its own history, so "new" is decided per watch.
   for (const watch of watchers) {
@@ -100,34 +101,29 @@ async function pollSource(source: SourceRow): Promise<number> {
 
       const published = Date.parse(entry.published || '');
       if (leaseLive && !Number.isNaN(published) && Date.now() - published > MISSED_PUSH_GRACE_MS) {
-        missedPush = true;
+        missedPublishedAt = published;
       }
     }
   }
 
-  if (missedPush) {
-    recordMissedPush(
-      source.channel_id,
-      'An upload arrived by polling well after publish despite a live subscription; push is not being delivered'
-    );
+  if (!Number.isNaN(missedPublishedAt)) {
+    recordMissedPush(source.channel_id, missedPublishedAt);
   }
 
   return sent;
 }
 
-export async function pollAllSources(): Promise<{ checked: number; sent: number }> {
+/** Checks every source, or only those watched by the given guilds. */
+export async function pollAllSources(
+  guildIds: string[] | null = null
+): Promise<{ checked: number; sent: number }> {
   if (pollRunning) {
     return { checked: 0, sent: 0 };
   }
   pollRunning = true;
 
   try {
-    const sources = getDatabase()
-      .prepare(
-        `SELECT s.* FROM youtube_sources s
-         WHERE EXISTS (SELECT 1 FROM watches w WHERE w.source_id = s.id)`
-      )
-      .all() as SourceRow[];
+    const sources = listSources(guildIds);
     let sent = 0;
 
     for (const [index, source] of sources.entries()) {
@@ -135,14 +131,13 @@ export async function pollAllSources(): Promise<{ checked: number; sent: number 
         await sleep(POLL_SPACING_MS);
       }
       try {
-        sent += await pollSource(source);
+        sent += await pollSource(source, guildIds);
       } catch (error) {
         log.error(`Poll failed for ${source.channel_id}`, error);
       }
     }
 
     lastPollAt = new Date().toISOString();
-    lastPollFound = sent;
     if (sent > 0) {
       log.info(`Poll pass posted ${sent} notification(s) missed by WebSub`);
     }

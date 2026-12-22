@@ -18,8 +18,9 @@ wrong default the instant the port is reachable by anyone else.
 **Set `DISCORD_CLIENT_ID` and `DISCORD_CLIENT_SECRET` if the dashboard is
 reachable from outside a network you control.** With them, signing in with
 Discord is required and each person sees only the servers where they hold
-Manage Server. The server the bot is in but you do not administer is invisible
-to you.
+Manage Server. Status, notification history, and the poll/resubscribe actions
+are restricted to those servers too. The server the bot is in but you do not
+administer is invisible to you.
 
 The startup log says which mode it is running in. Check it.
 

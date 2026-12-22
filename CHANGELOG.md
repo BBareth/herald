@@ -3,6 +3,29 @@
 All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.5] — 2026-12-22
+
+### Security
+- A notification channel must belong to the server it is saved for, and herald
+  checks again before posting. Someone managing one server could make the bot
+  post in another by saving that server's channel ID.
+- With Discord login on, the status page and its **Poll now** and **Resubscribe all**
+  actions only cover servers you manage. Any signed-in user could read every
+  server's subscriptions and post history, and trigger those actions for all.
+
+### Fixed
+- A post that failed to reach Discord is always retried. The feed cache could
+  hide the upload from later polls if YouTube sent cache headers; it is gone.
+- Push delivery that breaks after having worked is now noticed: the channel is
+  marked `degraded` and re-subscribed, at most every six hours. Before, one
+  push ever received hid the problem for good.
+- A failed **Test** no longer removes the video from history, which made the
+  next poll announce it as new.
+- "Last push" on the status page survives a restart, and is per server.
+
+### Changed
+- CI runs the backend tests.
+
 ## [1.0.4] — 2026-12-16
 
 ### Security

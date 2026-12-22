@@ -20,12 +20,6 @@ const CHALLENGE_RE = /^[A-Za-z0-9._~+/=-]{1,512}$/;
 const SHA256_SIG_RE = /^sha256=([0-9a-f]{64})$/i;
 const SHA1_SIG_RE = /^sha1=([0-9a-f]{40})$/i;
 
-let lastPushAt: string | null = null;
-
-export function getLastPushAt(): string | null {
-  return lastPushAt;
-}
-
 function singleQueryParam(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
 }
@@ -212,7 +206,6 @@ export function createWebsubRouter(overrides: Partial<WebSubRouterDeps> = {}): R
         // Acknowledge before doing any work: the hub gives callbacks a short
         // timeout and counts a slow response as a delivery failure.
         res.status(204).send();
-        lastPushAt = new Date().toISOString();
 
         const payload = raw.toString('utf8');
         const entries = parseFeedEntries(payload, MAX_PUSH_ENTRIES);
