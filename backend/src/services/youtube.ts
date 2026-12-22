@@ -11,12 +11,7 @@ const USER_AGENT =
 export interface ChannelFeed {
   title: string;
   entries: FeedEntry[];
-  notModified: boolean;
 }
-
-// Conditional-GET cache: the poller re-reads five feeds every few minutes, and
-// YouTube answers 304 for the vast majority of those requests.
-const feedCache = new Map<string, { etag?: string; lastModified?: string }>();
 
 export function feedUrlFor(channelId: string): string {
   return `${FEED_URL}${encodeURIComponent(channelId)}`;
@@ -38,14 +33,14 @@ export function isAllowedYouTubeUrl(rawUrl: string): boolean {
   return host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be';
 }
 
-async function fetchText(url: string, headers: Record<string, string>, timeoutMs = 15_000) {
+async function fetchText(url: string, timeoutMs = 15_000) {
   let currentUrl = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     if (!isAllowedYouTubeUrl(currentUrl)) {
       throw new Error('Blocked non-YouTube URL');
     }
     const response = await fetch(currentUrl, {
-      headers: { 'User-Agent': USER_AGENT, ...headers },
+      headers: { 'User-Agent': USER_AGENT },
       redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -64,42 +59,19 @@ async function fetchText(url: string, headers: Record<string, string>, timeoutMs
   throw new Error('Too many redirects');
 }
 
-export async function fetchChannelFeed(
-  channelId: string,
-  useCache = true
-): Promise<ChannelFeed | null> {
-  const cached = useCache ? feedCache.get(channelId) : undefined;
-  const headers: Record<string, string> = {};
-  if (cached?.etag) {
-    headers['If-None-Match'] = cached.etag;
-  }
-  if (cached?.lastModified) {
-    headers['If-Modified-Since'] = cached.lastModified;
-  }
-
+// No conditional GET: a cached 304 would hide uploads whose Discord send
+// failed, so every poll re-reads the full feed.
+export async function fetchChannelFeed(channelId: string): Promise<ChannelFeed | null> {
   try {
-    const response = await fetchText(feedUrlFor(channelId), headers);
-
-    if (response.status === 304) {
-      return { title: '', entries: [], notModified: true };
-    }
+    const response = await fetchText(feedUrlFor(channelId));
 
     if (!response.ok) {
       log.warn(`Feed for ${channelId} returned HTTP ${response.status}`);
       return null;
     }
 
-    const etag = response.headers.get('etag');
-    const lastModified = response.headers.get('last-modified');
-    if (etag || lastModified) {
-      feedCache.set(channelId, {
-        etag: etag || undefined,
-        lastModified: lastModified || undefined,
-      });
-    }
-
     const xml = await response.text();
-    return { title: extractFeedTitle(xml), entries: parseFeedEntries(xml), notModified: false };
+    return { title: extractFeedTitle(xml), entries: parseFeedEntries(xml) };
   } catch (error) {
     log.warn(`Failed to fetch feed for ${channelId}`, error);
     return null;
@@ -107,7 +79,7 @@ export async function fetchChannelFeed(
 }
 
 export async function fetchLatestVideos(channelId: string, limit = 5): Promise<FeedEntry[]> {
-  const feed = await fetchChannelFeed(channelId, false);
+  const feed = await fetchChannelFeed(channelId);
   return feed ? feed.entries.slice(0, limit) : [];
 }
 
@@ -178,7 +150,7 @@ export async function resolveChannel(input: string): Promise<ResolvedChannel | n
 
   if (!channelId) {
     try {
-      const response = await fetchText(normalized, {});
+      const response = await fetchText(normalized);
       if (!response.ok) {
         log.warn(`Channel page ${normalized} returned HTTP ${response.status}`);
         return null;
@@ -196,7 +168,7 @@ export async function resolveChannel(input: string): Promise<ResolvedChannel | n
   }
 
   // Validate by reading the feed, which also gives us the display title.
-  const feed = await fetchChannelFeed(channelId, false);
+  const feed = await fetchChannelFeed(channelId);
   if (!feed) {
     return null;
   }

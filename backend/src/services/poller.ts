@@ -76,7 +76,7 @@ async function pollSource(
     .prepare('UPDATE youtube_sources SET last_polled_at = CURRENT_TIMESTAMP WHERE id = ?')
     .run(source.id);
 
-  if (!feed || feed.notModified || feed.entries.length === 0) {
+  if (!feed || feed.entries.length === 0) {
     return { sent: 0, byGuild };
   }
 

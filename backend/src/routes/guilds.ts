@@ -260,7 +260,7 @@ guildRouter.post('/:guildId/watches/:watchId/test', async (req: Request, res: Re
     return res.status(404).json({ error: 'Not watching that channel' });
   }
 
-  const feed = await fetchChannelFeed(watch.channel_id, false);
+  const feed = await fetchChannelFeed(watch.channel_id);
   const entry = feed?.entries[0];
   if (!entry) {
     return res.status(502).json({ error: 'Could not read the channel feed' });
