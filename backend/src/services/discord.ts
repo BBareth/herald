@@ -9,6 +9,7 @@ import {
   TextChannel,
 } from 'discord.js';
 import { createLogger } from '../util/logger';
+import { sanitizeLogValue } from '../util/httpSecurity';
 
 const log = createLogger('discord');
 
@@ -180,6 +181,7 @@ export async function sendMessage(
   token: string,
   channelId: string,
   message: string,
+  expectedGuildId: string,
   allowedMentions: MessageMentionOptions = { parse: [] }
 ): Promise<boolean> {
   try {
@@ -188,6 +190,19 @@ export async function sendMessage(
 
     if (!channel?.isTextBased() || !('send' in channel)) {
       log.error(`Channel ${channelId} not found or not text-based`);
+      return false;
+    }
+
+    // A stored channel id may predate validation or have been saved by another
+    // server's settings, so verify the channel really belongs to the watching
+    // guild before posting.
+    const channelGuildId = (channel as { guildId?: string | null }).guildId ?? null;
+    if (channelGuildId !== expectedGuildId) {
+      log.error(
+        `Refusing to send to channel ${sanitizeLogValue(channelId)}: it belongs to guild ${sanitizeLogValue(
+          channelGuildId ?? 'none'
+        )}, not ${sanitizeLogValue(expectedGuildId)}`
+      );
       return false;
     }
 

@@ -3,6 +3,13 @@
 All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Security
+- Saving a notification channel now checks that the channel belongs to that
+  Discord server, and sending verifies the channel's server again at delivery
+  time, so a manager of one server can no longer make the bot post in another.
+
 ## [1.0.4] — 2026-12-16
 
 ### Security

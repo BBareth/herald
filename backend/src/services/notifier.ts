@@ -118,6 +118,7 @@ export async function notifyWatch(
     token,
     guild.notify_channel_id,
     message,
+    guild.id,
     extractTemplateMentions(template)
   );
 

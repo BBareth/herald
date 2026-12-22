@@ -120,8 +120,9 @@ guildRouter.get('/:guildId/discord-channels', async (req: Request, res: Response
   }
 });
 
-guildRouter.post('/:guildId/settings', (req: Request, res: Response) => {
-  if (!requireGuildAccess(req, res)) {
+guildRouter.post('/:guildId/settings', async (req: Request, res: Response) => {
+  const guild = requireGuildAccess(req, res);
+  if (!guild) {
     return;
   }
 
@@ -131,6 +132,28 @@ guildRouter.post('/:guildId/settings', (req: Request, res: Response) => {
 
   if (!notifyChannelId) {
     return res.status(400).json({ error: 'Pick a notification channel' });
+  }
+
+  // A channel id alone says nothing about which server it belongs to. Skip the
+  // check when the channel is unchanged so template/enabled edits still save
+  // while Discord is unreachable.
+  if (notifyChannelId !== guild.notify_channel_id) {
+    const token = getBotToken();
+    if (!token) {
+      return res
+        .status(502)
+        .json({ error: 'Could not verify the channel with Discord: no bot token configured' });
+    }
+    let channels;
+    try {
+      channels = await listGuildChannels(token, req.params.guildId);
+    } catch (error) {
+      log.error('Failed to verify notification channel with Discord', error);
+      return res.status(502).json({ error: 'Could not verify the channel with Discord' });
+    }
+    if (!channels.some((channel) => channel.id === notifyChannelId)) {
+      return res.status(400).json({ error: 'That channel is not in this server' });
+    }
   }
 
   getDatabase()
